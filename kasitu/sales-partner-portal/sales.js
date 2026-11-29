@@ -13,7 +13,7 @@
     const {data,error}=await db.from('sales_partners').select('full_name,status,commission_rate').eq('user_id',user.id).maybeSingle();
     if(error) throw error;
     if(!data || data.status!=='active') throw new Error('This account is not an active sales partner. Please contact KASITU management.');
-    profile=data; $('partnerName').textContent=data.full_name||user.email||'Sales Partner'; const rate=Number(data.commission_rate||12.3); $('commissionRate').textContent=rate.toFixed(rate%1?1:0)+'%;
+    profile=data; $('partnerName').textContent=data.full_name||user.email||'Sales Partner'; const rate=Number(data.commission_rate||12.3); $('commissionRate').textContent=rate.toFixed(rate%1?1:0)+'%';
   }
   async function loadLeads() {
     if (!currentUserId) throw new Error('Please sign in again to view your leads.');
