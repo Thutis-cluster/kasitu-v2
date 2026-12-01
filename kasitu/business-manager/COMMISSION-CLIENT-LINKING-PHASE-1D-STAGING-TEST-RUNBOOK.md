@@ -30,7 +30,7 @@ Record each UUID in the test worksheet. Never use real client contact data.
 
 | ID | Actor | Action | Expected |
 |---|---|---|---|
-| T01 | Owner A | Link lead A1 to client A1 | Success; link + audit event created |
+| T01 | Owner A | Link own Won partner lead A1 to own client A1 | Success; one verified link and one linked audit event |
 | T02 | Owner A | Link lead A1 to client A2 after already linked | Rejected; no second link; no extra successful-link event |
 | T03 | Owner A | Link lead A1 to client B1 (cross-business) | Rejected; no mutation |
 | T04 | Owner B | Attempt link lead A1 to client A1 | Rejected; no mutation |
@@ -42,11 +42,12 @@ Record each UUID in the test worksheet. Never use real client contact data.
 | T10 | Owner A | Correction with blank reason | Rejected |
 | T11 | Owner A | Correct link to client B1 | Rejected |
 | T12 | Owner A | Link non-existent lead/client IDs | Rejected |
-| T13 | Owner A | Repeat identical correction | Verify policy: either reject no-op or document idempotent behavior; no duplicate ambiguous events |
+| T13 | Owner A | Repeat identical correction | Rejected with 'The selected client is already linked.'; no duplicate correction event |
 | T14 | Unauthenticated | Call linking/correction RPC | Rejected |
 | T15 | Owner A | Query audit history for A1 | Full chronological original link and correction events visible to authorized owner |
 | T16 | Owner A | Attempt to delete or modify attribution audit history | Denied |
 | T17 | Owner A | Verify original linked_by and linked_at unchanged after correction | Original metadata retained; correction metadata separate |
+| T18 | Owner A | Attempt to link an own partner lead that is not Won | Rejected; no link or audit event created |
 
 ## 3. Test execution notes
 

@@ -99,6 +99,10 @@ begin
     raise exception 'Partner lead not found for this business.';
   end if;
 
+  if v_lead.status <> 'Won' then
+    raise exception 'Only Won partner leads can be linked to clients.';
+  end if;
+
   select * into v_client
   from public.clients
   where id = p_client_id
@@ -144,7 +148,7 @@ returns boolean
 language plpgsql
 security definer
 set search_path = pg_catalog
-as $
+as $$
 declare
   v_owner uuid;
   v_link public.sales_partner_lead_client_links%rowtype;
