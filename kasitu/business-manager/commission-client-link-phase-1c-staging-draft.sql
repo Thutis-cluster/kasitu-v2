@@ -14,6 +14,9 @@ create table if not exists public.sales_partner_lead_client_links (
   linked_by uuid not null references auth.users(id) on delete restrict,
   linked_at timestamptz not null default now(),
   verification_note text,
+  corrected_by uuid references auth.users(id) on delete restrict,
+  corrected_at timestamptz,
+  correction_reason text,
   unique (sales_partner_lead_id)
 );
 
@@ -56,8 +59,8 @@ create policy sales_partner_lead_client_link_events_read_owner
     and public.current_business_role() = 'owner');
 
 -- Writes are RPC-only; deny direct authenticated writes.
-revoke all on public.sales_partner_lead_client_links from anon, authenticated;
-revoke all on public.sales_partner_lead_client_link_events from anon, authenticated;
+revoke all on public.sales_partner_lead_client_links from public, anon, authenticated;
+revoke all on public.sales_partner_lead_client_link_events from public, anon, authenticated;
 grant select on public.sales_partner_lead_client_links to authenticated;
 grant select on public.sales_partner_lead_client_link_events to authenticated;
 
@@ -69,8 +72,8 @@ create or replace function public.link_sales_partner_lead_client(
 returns uuid
 language plpgsql
 security definer
-set search_path = public
-as $$
+set search_path = pg_catalog
+as $
 declare
   v_owner uuid;
   v_link_id uuid;
@@ -198,9 +201,9 @@ begin
 
   update public.sales_partner_lead_client_links
   set client_id = p_new_client_id,
-      linked_by = auth.uid(),
-      linked_at = now(),
-      verification_note = trim(p_reason)
+      corrected_by = auth.uid(),
+      corrected_at = now(),
+      correction_reason = trim(p_reason)
   where id = v_link.id
     and manager_id = v_owner;
 
