@@ -143,8 +143,8 @@ create or replace function public.correct_sales_partner_lead_client_link(
 returns boolean
 language plpgsql
 security definer
-set search_path = public
-as $$
+set search_path = pg_catalog
+as $
 declare
   v_owner uuid;
   v_link public.sales_partner_lead_client_links%rowtype;
