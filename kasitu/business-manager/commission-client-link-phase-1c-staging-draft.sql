@@ -73,7 +73,7 @@ returns uuid
 language plpgsql
 security definer
 set search_path = pg_catalog
-as $
+as $$
 declare
   v_owner uuid;
   v_link_id uuid;
