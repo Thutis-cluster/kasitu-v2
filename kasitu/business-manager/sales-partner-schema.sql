@@ -5,7 +5,7 @@ create table if not exists public.sales_partners (
  full_name text not null,
  email text, phone text,
  status text not null default 'active' check (status in ('active','paused','disabled')),
- commission_rate numeric(5,2) not null default 14.00 check (commission_rate = 14.00),
+ commission_rate numeric(5,2) not null default 12.30 check (commission_rate in (12.30, 13.00, 14.00)),
  created_at timestamptz not null default now()
 );
 
@@ -37,8 +37,9 @@ create table if not exists public.sales_partner_leads (
  email text, service_requested text not null, notes text,
  status text not null default 'New' check (status in ('New','Contacted','Quoted','Won','Lost')),
  service_price numeric(12,2),
- commission_rate numeric(5,2) not null default 14.00 check (commission_rate = 14.00),
- commission_amount numeric(12,2) generated always as (case when service_price is null then null else round(service_price * commission_rate / 100,2) end) stored,
+ commission_rate numeric(5,2) not null default 12.30 check (commission_rate in (12.30, 13.00, 14.00)),
+ commission_won_at timestamptz,
+  commission_amount numeric(12,2) generated always as (case when service_price is null then null else round(service_price * commission_rate / 100,2) end) stored,
  commission_status text not null default 'Not eligible' check (commission_status in ('Not eligible','Pending','Approved','Paid')),
  manager_notes text, created_at timestamptz not null default now(), updated_at timestamptz not null default now()
 );
