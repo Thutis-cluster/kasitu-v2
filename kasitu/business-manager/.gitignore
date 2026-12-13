@@ -1,0 +1,17 @@
+# Local dependencies
+node_modules/
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Generated files
+.DS_Store
+*.log
+
+# Local Supabase state
+supabase/.branches/
+supabase/.temp/

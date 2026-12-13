@@ -99,7 +99,7 @@ begin
     raise exception 'Partner lead not found for this business.';
   end if;
 
-  if v_lead.status <> 'Won' then
+  if v_lead.status is distinct from 'Won' then
     raise exception 'Only Won partner leads can be linked to clients.';
   end if;
 
