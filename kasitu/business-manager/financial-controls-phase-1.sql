@@ -805,6 +805,7 @@ begin
       from public.sales_partner_commission_setup s
       join public.sales_partner_leads l on l.id=s.sales_partner_lead_id
       where l.salesperson_id = v_lead.salesperson_id
+        and s.business_owner_id = v_owner
         and s.first_eligible_collection_at >= v_month_start
         and s.first_eligible_collection_at < v_month_start + interval '1 month';
       v_rate := case when v_qualifying_count >= 4 then 13.00 else 12.30 end;
@@ -897,10 +898,16 @@ begin
   select salesperson_id into v_salesperson from public.sales_partner_leads
   where id=p_sales_partner_lead_id and manager_id=v_owner;
   if not found then raise exception 'Sale not found.'; end if;
-  select coalesce(sum(amount),0) into v_accrued from public.commission_ledger_entries
-  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='accrual';
-  select coalesce(sum(amount),0) into v_released from public.commission_ledger_entries
-  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release';
+  select greatest(0,
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type in ('accrual','adjustment'))
+    -
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='reversal')
+  ) into v_accrued;
+  select greatest(0,
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release')
+    -
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='reversal')
+  ) into v_released;
   v_to_release := greatest(0,v_accrued-v_released);
   if v_to_release > 0 then
     insert into public.commission_ledger_entries(
@@ -969,8 +976,11 @@ begin
   select salesperson_id into v_salesperson from public.sales_partner_leads
   where id=p_sales_partner_lead_id and manager_id=v_owner;
   if not found then raise exception 'Sale not found.'; end if;
-  select coalesce(sum(amount),0) into v_released from public.commission_ledger_entries
-  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release';
+  select greatest(0,
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release')
+    -
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='reversal')
+  ) into v_released;
   select coalesce(sum(amount),0) into v_approved from public.commission_ledger_entries
   where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='approval';
   if p_amount > v_released-v_approved then raise exception 'Approval exceeds released commission not yet approved.'; end if;
@@ -1064,8 +1074,8 @@ begin
   if p_amount > greatest(0,v_accrued-v_paid) then
     raise exception 'Adjustment exceeds the commission balance not yet paid.';
   end if;
-  if p_entry_type='reversal' and p_amount > greatest(0,v_released-v_paid) then
-    raise exception 'Reverse any affected approvals through the Owner review process before reversing released commission.';
+  if p_entry_type='reversal' and p_amount > greatest(0,v_released-v_approved) then
+    raise exception 'Reversal cannot reduce commission already approved. Complete a separately authorised approval correction first.';
   end if;
   insert into public.commission_ledger_entries(
     business_owner_id,sales_partner_lead_id,salesperson_id,entry_type,amount,
