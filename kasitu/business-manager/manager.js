@@ -2,7 +2,8 @@
 const content=document.getElementById('appContent'),title=document.getElementById('pageTitle'),sidebar=document.getElementById('sidebar'),modal=document.getElementById('modalBackdrop'),modalTitle=document.getElementById('modalTitle'),form=document.getElementById('recordForm');
 let clients=[],leads=[],partnerCommissionLeads=[],commissionCollections=[],quotations=[],invoices=[],payments=[],projects=[],maintenance=[],expenses=[],documents=[],projectsReady=true,maintenanceReady=true,expensesReady=true,documentsReady=true;
 let businessSettings={business_name:'KASITU Webs',contact_name:'',email:'info@kasituwebs.co.za',phone:'079 348 0103',website:'https://kasituwebs.co.za',address:'',default_quote_validity_days:14,default_deposit_rate:50,default_vat_rate:0},settingsReady=false,settingsLoadError='';
-let currentRole='owner',currentStatus='active',currentOwnerId=null;
+let currentRole='owner',currentStatus='active',currentOwnerId=null,managerModulePermissions=[];
+const financialWriteModules=['clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents'];
 const roleRules={
  owner:{views:['dashboard','clients','leads','commissions','commissionCollections','quotations','invoices','payments','projects','maintenance','expenses','documents','reports','settings','account','team','audit','communications'],writes:['clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents']},
  manager:{views:['dashboard','clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents','reports','account','communications'],writes:['clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents']},
@@ -10,7 +11,7 @@ const roleRules={
  viewer:{views:['dashboard','clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents','reports','account'],writes:[]}
 };
 function canView(view){return !!(roleRules[currentRole]?.views||roleRules.owner.views).includes(view)}
-function canWrite(module){return !!(roleRules[currentRole]?.writes||[]).includes(module)}
+function canWrite(module){if(currentRole==='manager')return managerModulePermissions.includes(module);return !!(roleRules[currentRole]?.writes||[]).includes(module)}
 function requireWrite(module){if(canWrite(module))return true;alert('Your '+String(currentRole).toUpperCase()+' role is read-only for this area.');return false}
 function applyRoleUI(){document.querySelectorAll('.nav-item[data-view]').forEach(btn=>{btn.hidden=!canView(btn.dataset.view)});document.querySelectorAll('[data-add]').forEach(btn=>{if(!canWrite(btn.dataset.add))btn.hidden=true});document.querySelectorAll('[data-edit-client],[data-edit-lead],[data-edit-quote],[data-create-invoice],[data-edit-invoice],[data-edit-payment],[data-edit-project],[data-edit-maintenance],[data-edit-expense],[data-delete-expense],[data-edit-document],[data-delete-document]').forEach(btn=>{if(currentRole==='viewer'||(btn.dataset.editExpense&&!canWrite('expenses'))||(btn.dataset.deleteExpense&&!canWrite('expenses'))||(btn.dataset.editDocument&&!canWrite('documents'))||(btn.dataset.deleteDocument&&!canWrite('documents'))||(btn.dataset.editProject&&!canWrite('projects'))||(btn.dataset.editMaintenance&&!canWrite('maintenance'))||btn.dataset.editClient&&!canWrite('clients')||btn.dataset.editLead&&!canWrite('leads')||btn.dataset.editQuote&&!canWrite('quotations')||btn.dataset.createInvoice&&!canWrite('invoices')||btn.dataset.editInvoice&&!canWrite('invoices')||btn.dataset.editPayment&&!canWrite('payments'))btn.hidden=true});const badge=document.querySelector('.topbar-actions .mode-badge');if(badge)badge.textContent=String(currentRole).toUpperCase()+' ACCESS'}
 const esc=v=>String(v??'').replace(/[&<>'"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#039;','"':'&quot;'}[c]));
@@ -22,6 +23,10 @@ async function getSession(){const {data,error}=await window.kasituSupabase.auth.
 async function loadData(){
  const session=await getSession();if(!session)return false;
  await getDataOwnerId(session);
+ if(currentRole==='manager'){
+  const permissionResult=await window.kasituSupabase.from('business_module_permissions').select('module,can_write').eq('member_user_id',session.user.id);
+  managerModulePermissions=permissionResult.error?[]:(permissionResult.data||[]).filter(p=>p.can_write).map(p=>p.module);
+ }else managerModulePermissions=[];
  const [cr,lr,qr,ir,pr,xr,mr,er,dr,spr]=await Promise.all([window.kasituSupabase.from('clients').select('*').order('created_at',{ascending:true}),window.kasituSupabase.from('leads').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('quotations').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('invoices').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('payments').select('*').order('payment_date',{ascending:false}).order('created_at',{ascending:false}),window.kasituSupabase.from('projects').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('maintenance').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('expenses').select('*').order('expense_date',{ascending:false}).order('created_at',{ascending:false}),window.kasituSupabase.from('documents').select('*').order('created_at',{ascending:false}),window.kasituSupabase.from('sales_partner_leads').select('*').order('created_at',{ascending:false})]);
  if(cr.error||lr.error||qr.error||ir.error||pr.error){console.error(cr.error||lr.error||qr.error||ir.error||pr.error);content.innerHTML='<div class="panel"><h2>Database setup required</h2><p>Check your existing Business Manager database setup, then refresh.</p></div>';return false}
  projectsReady=!xr.error;if(xr.error)console.warn('Projects module setup required. Run projects-schema.sql in Supabase.',xr.error);
@@ -47,7 +52,7 @@ function renderDashboard(){
  const wonLeads=leads.filter(l=>l.status==='Won').length;
  const approved=quotations.filter(q=>q.status==='Approved').length;
  const outstanding=invoices.reduce((s,i)=>s+Number(i.balance_due||0),0);
- const revenue=payments.reduce((s,p)=>s+Number(p.amount||0),0);
+ const revenue=payments.filter(p=>p.verification_status==='verified').reduce((s,p)=>s+Number(p.amount||0),0);
  const totalExpenses=expenses.reduce((s,e)=>s+Number(e.amount||0),0);
  const profit=revenue-totalExpenses;
  const overdueInvoices=invoices.filter(i=>Number(i.balance_due||0)>0&&i.due_date&&i.due_date<today()&&!['Paid','Cancelled'].includes(i.status));
@@ -57,7 +62,7 @@ function renderDashboard(){
  const quoteRate=quotations.length?Math.round(approved/quotations.length*100):0;
  const leadRate=leads.length?Math.round(wonLeads/leads.length*100):0;
  const months=[];
- for(let n=5;n>=0;n--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-n);const key=d.toISOString().slice(0,7);months.push({key,label:d.toLocaleDateString('en-ZA',{month:'short'}),income:payments.filter(p=>(p.payment_date||'').slice(0,7)===key).reduce((s,p)=>s+Number(p.amount||0),0),expense:expenses.filter(e=>(e.expense_date||'').slice(0,7)===key).reduce((s,e)=>s+Number(e.amount||0),0)})}
+ for(let n=5;n>=0;n--){const d=new Date();d.setDate(1);d.setMonth(d.getMonth()-n);const key=d.toISOString().slice(0,7);months.push({key,label:d.toLocaleDateString('en-ZA',{month:'short'}),income:payments.filter(p=>p.verification_status==='verified'&&(p.payment_date||'').slice(0,7)===key).reduce((s,p)=>s+Number(p.amount||0),0),expense:expenses.filter(e=>(e.expense_date||'').slice(0,7)===key).reduce((s,e)=>s+Number(e.amount||0),0)})}
  const maxMonthly=Math.max(1,...months.flatMap(m=>[m.income,m.expense]));
  const monthChart=months.map(m=>'<div class="analytics-month"><div class="analytics-bars"><div class="analytics-bar income" style="height:'+Math.max(m.income?4:0,Math.round(m.income/maxMonthly*100))+'%" title="Income '+money(m.income)+'"></div><div class="analytics-bar expense" style="height:'+Math.max(m.expense?4:0,Math.round(m.expense/maxMonthly*100))+'%" title="Expenses '+money(m.expense)+'"></div></div><span>'+esc(m.label)+'</span><small>'+money(m.income-m.expense)+'</small></div>').join('');
  const pipeline=[['New',leads.filter(l=>l.status==='New').length],['Contacted',leads.filter(l=>l.status==='Contacted').length],['Quoted',leads.filter(l=>l.status==='Quoted').length],['Won',wonLeads],['Lost',leads.filter(l=>l.status==='Lost').length]];
@@ -273,7 +278,7 @@ async function saveProject(existing){
 
 function openModal(type,existing=null){
  modal.hidden=false;document.body.style.overflow='hidden';modalTitle.textContent=existing?`Edit ${type}`:`Add New ${type}`;form.innerHTML=type==='Client'?clientForm(existing):type==='Lead'?leadForm(existing):type==='Quotation'?quoteForm(existing):type==='Invoice'?invoiceForm(existing):type==='Project'?projectForm(existing):type==='Maintenance'?maintenanceForm(existing):type==='Expense'?expenseForm(existing):type==='Document'?documentForm(existing):paymentForm(existing);requestAnimationFrame(()=>form.querySelector('input,select')?.focus());form.onsubmit=e=>{e.preventDefault();type==='Client'?saveClient(existing):type==='Lead'?saveLead(existing):type==='Quotation'?saveQuotation(existing):type==='Invoice'?saveInvoice(existing):type==='Project'?saveProject(existing):type==='Maintenance'?saveMaintenance(existing):type==='Expense'?saveExpense(existing):type==='Document'?saveDocument(existing):type==='Payment'?savePayment(existing):saveInvoice(existing)};document.getElementById('cancelModal')?.addEventListener('click',closeModal,{once:true});
- if(type==='Invoice'){form.dataset.openingPaid=String(Number(existing?.amount_paid||0))}if(type==='Invoice'){form.dataset.openingPaid=String(Number(existing?.amount_paid||0))}if(type==='Quotation'){document.getElementById('addQuoteLine').addEventListener('click',()=>{document.getElementById('quoteLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]));calculateQuote()});calculateQuote();form.addEventListener('input',e=>{if(e.target.closest('#quoteLines')||['discount','vat_rate','deposit_rate'].includes(e.target.name))calculateQuote()});form.addEventListener('click',e=>{if(e.target.closest('[data-remove-line]')){e.target.closest('[data-line-row]').remove();if(!document.querySelector('[data-line-row]'))document.getElementById('quoteLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]));calculateQuote()}})}
+ if(type==='Invoice'){form.dataset.openingPaid=String(Number(existing?.amount_paid||0))}if(type==='Quotation'){document.getElementById('addQuoteLine').addEventListener('click',()=>{document.getElementById('quoteLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]));calculateQuote()});calculateQuote();form.addEventListener('input',e=>{if(e.target.closest('#quoteLines')||['discount','vat_rate','deposit_rate'].includes(e.target.name))calculateQuote()});form.addEventListener('click',e=>{if(e.target.closest('[data-remove-line]')){e.target.closest('[data-line-row]').remove();if(!document.querySelector('[data-line-row]'))document.getElementById('quoteLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]));calculateQuote()}})}
  if(type==='Invoice'){document.getElementById('addInvoiceLine').addEventListener('click',()=>{document.getElementById('invoiceLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]).replaceAll('name="item_qty"','name="invoice_qty"').replaceAll('name="item_price"','name="invoice_price"').replaceAll('name="item_description"','name="invoice_description"').replaceAll('name="item_total"','name="invoice_total"'));calculateInvoice()});calculateInvoice();form.addEventListener('input',e=>{if(e.target.closest('#invoiceLines')||['discount','vat_rate'].includes(e.target.name))calculateInvoice()});form.addEventListener('click',e=>{if(e.target.closest('[data-remove-line]')){e.target.closest('[data-line-row]').remove();if(!document.querySelector('#invoiceLines [data-line-row]'))document.getElementById('invoiceLines').insertAdjacentHTML('beforeend',itemRows([{description:'',quantity:1,unit_price:0}]).replaceAll('name="item_qty"','name="invoice_qty"').replaceAll('name="item_price"','name="invoice_price"').replaceAll('name="item_description"','name="invoice_description"').replaceAll('name="item_total"','name="invoice_total"'));calculateInvoice()}})}
 if(type==='Payment'){form.dataset.paymentId=existing?.id||'';calculatePayment();form.addEventListener('input',e=>{if(e.target.name==='amount')calculatePayment()});form.addEventListener('change',e=>{if(e.target.name==='invoice_id')calculatePayment()})}
 }
@@ -411,20 +416,36 @@ function teamMemberActions(member){
  if(isOwner)return '<span style="color:var(--muted);font-size:11px">Owner</span>';
  return '<div class="team-actions"><button class="btn" data-team-manage="'+esc(member.user_id)+'">Manage</button><button class="btn danger-btn" data-team-remove="'+esc(member.user_id)+'">Remove</button></div>'
 }
-function openTeamMemberModal(member){
+async function openTeamMemberModal(member){
  if(currentRole!=='owner'){alert('Only the business owner can manage team members.');return}
+ let savedPermissions=[];
+ if(member.role==='manager'){
+  const {data,error}=await window.kasituSupabase.from('business_module_permissions').select('module,can_write').eq('member_user_id',member.user_id);
+  if(error){alert('Could not load Manager permissions: '+error.message);return}
+  savedPermissions=(data||[]).filter(p=>p.can_write).map(p=>p.module);
+ }
  modal.hidden=false;document.body.style.overflow='hidden';
  modalTitle.textContent='Manage Team Member';
- form.innerHTML='<div class="team-member-modal"><div class="team-member-identity"><strong>'+esc(member.email||'Team member')+'</strong><span>Joined '+esc((member.created_at||'').slice(0,10)||'—')+'</span></div><div class="form-grid"><div class="field"><label>Role</label><select name="role"><option value="manager" '+(member.role==='manager'?'selected':'')+'>Manager</option><option value="staff" '+(member.role==='staff'?'selected':'')+'>Staff</option><option value="viewer" '+(member.role==='viewer'?'selected':'')+'>Viewer</option></select></div><div class="field"><label>Status</label><select name="status"><option value="active" '+(member.status==='active'?'selected':'')+'>Active</option><option value="inactive" '+(member.status==='inactive'?'selected':'')+'>Inactive</option><option value="suspended" '+(member.status==='suspended'?'selected':'')+'>Suspended</option></select></div></div><div class="team-member-warning"><strong>What this changes</strong><span>Role controls what this member can see and edit. Suspended or inactive members lose Business Manager access.</span></div></div><div class="form-actions"><button type="button" class="btn" id="cancelModal">Cancel</button><button class="btn primary">Save Changes</button></div>';
+ const moduleLabels={clients:'Clients',leads:'Leads',quotations:'Quotations',invoices:'Invoices',payments:'Payments',projects:'Projects',maintenance:'Maintenance',expenses:'Expenses',documents:'Documents'};
+ const permissionHtml=financialWriteModules.map(m=>'<label class="permission-option"><input type="checkbox" name="module_'+m+'" value="true" '+(savedPermissions.includes(m)?'checked':'')+'><span>'+moduleLabels[m]+'</span></label>').join('');
+ form.innerHTML='<div class="team-member-modal"><div class="team-member-identity"><strong>'+esc(member.email||'Team member')+'</strong><span>Joined '+esc((member.created_at||'').slice(0,10)||'—')+'</span></div><div class="form-grid"><div class="field"><label>Role</label><select name="role"><option value="manager" '+(member.role==='manager'?'selected':'')+'>Manager</option><option value="staff" '+(member.role==='staff'?'selected':'')+'>Staff</option><option value="viewer" '+(member.role==='viewer'?'selected':'')+'>Viewer</option></select></div><div class="field"><label>Status</label><select name="status"><option value="active" '+(member.status==='active'?'selected':'')+'>Active</option><option value="inactive" '+(member.status==='inactive'?'selected':'')+'>Inactive</option><option value="suspended" '+(member.status==='suspended'?'selected':'')+'>Suspended</option></select></div></div><section class="panel manager-permissions" id="managerPermissionPanel"><h3>Manager write permissions</h3><p class="panel-subtitle">Managers can only edit the modules selected below. Financial actions such as payment verification, commission approval and payouts remain Owner-only.</p><div class="permission-grid">'+permissionHtml+'</div></section><div class="team-member-warning"><strong>Access rules</strong><span>Staff can edit clients, leads and quotations only. Viewers are read-only. Managers receive only the module write permissions selected here.</span></div></div><div class="form-actions"><button type="button" class="btn" id="cancelModal">Cancel</button><button class="btn primary">Save Changes</button></div>';
+ const permissionPanel=document.getElementById('managerPermissionPanel');
+ const roleSelect=form.querySelector('[name="role"]');
+ const updatePermissionVisibility=()=>{permissionPanel.hidden=roleSelect.value!=='manager'};
+ roleSelect.addEventListener('change',updatePermissionVisibility);updatePermissionVisibility();
  requestAnimationFrame(()=>form.querySelector('select')?.focus());
  form.onsubmit=async e=>{
   e.preventDefault();
   const v=Object.fromEntries(new FormData(form).entries()),btn=form.querySelector('.btn.primary');
   btn.disabled=true;btn.textContent='Saving…';
   const {error}=await window.kasituSupabase.rpc('update_business_member',{p_user_id:member.user_id,p_role:v.role,p_status:v.status});
-  btn.disabled=false;btn.textContent='Save Changes';
-  if(error){alert(error.message);return}
-  await logAudit('updated','team',member.user_id,member.email,{role:v.role,status:v.status});closeModal();await loadData();renderTeam()
+  if(error){btn.disabled=false;btn.textContent='Save Changes';alert(error.message);return}
+  const grants=financialWriteModules.map(module=>window.kasituSupabase.rpc('set_business_module_permission',{p_member_user_id:member.user_id,p_module:module,p_can_write:v.role==='manager'&&v['module_'+module]==='true'}));
+  const results=await Promise.all(grants);
+  const grantError=results.find(x=>x.error)?.error;
+  if(grantError){btn.disabled=false;btn.textContent='Retry permissions';alert('The member role was saved, but a module permission could not be saved: '+grantError.message+'. Reopen this member and save the permissions again.');return}
+  await logAudit('updated','team',member.user_id,member.email,{role:v.role,status:v.status,manager_write_modules:financialWriteModules.filter(m=>v.role==='manager'&&v['module_'+m]==='true')});
+  closeModal();await loadData();renderTeam()
  };
  document.getElementById('cancelModal')?.addEventListener('click',closeModal,{once:true})
 }
