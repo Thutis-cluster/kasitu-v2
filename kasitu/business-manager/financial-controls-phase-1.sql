@@ -212,6 +212,24 @@ drop policy if exists commission_ledger_read on public.commission_ledger_entries
 create policy commission_ledger_read on public.commission_ledger_entries
 for select to authenticated using (business_owner_id = public.current_business_owner_id());
 
+-- Sales partners may read only their own ledger rows. They are not business_members;
+-- the relationship is resolved through the sale's salesperson_id and manager_id.
+drop policy if exists commission_ledger_read_salesperson_self on public.commission_ledger_entries;
+create policy commission_ledger_read_salesperson_self
+on public.commission_ledger_entries
+for select to authenticated
+using (
+  exists (
+    select 1
+    from public.sales_partner_leads spl
+    where spl.id = commission_ledger_entries.sales_partner_lead_id
+      and spl.salesperson_id = auth.uid()
+      and spl.manager_id = commission_ledger_entries.business_owner_id
+      and spl.manager_id = commission_ledger_entries.business_owner_id
+  )
+);
+grant select on public.commission_ledger_entries to authenticated;
+
 -- Apply per-module write grants at the database layer. Replacing every
 -- existing policy is necessary because permissive policies combine with OR.
 do $$
