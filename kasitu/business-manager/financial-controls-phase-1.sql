@@ -1050,6 +1050,7 @@ declare
   v_released numeric(12,2);
   v_approved numeric(12,2);
   v_paid numeric(12,2);
+  v_setup public.sales_partner_commission_setup%rowtype;
   v_id uuid;
 begin
   if v_owner is null or public.current_business_role()<>'owner' then
@@ -1063,10 +1064,20 @@ begin
   select salesperson_id into v_salesperson from public.sales_partner_leads
   where id=p_sales_partner_lead_id and manager_id=v_owner;
   if not found then raise exception 'Sale not found.'; end if;
-  select coalesce(sum(amount),0) into v_accrued from public.commission_ledger_entries
-  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='accrual';
-  select coalesce(sum(amount),0) into v_released from public.commission_ledger_entries
-  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release';
+  select * into v_setup from public.sales_partner_commission_setup
+  where sales_partner_lead_id=p_sales_partner_lead_id and business_owner_id=v_owner
+  for update;
+  if not found then raise exception 'Commission terms are not configured.'; end if;
+  select greatest(0,
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type in ('accrual','adjustment'))
+    -
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='reversal')
+  ) into v_accrued;
+  select greatest(0,
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release')
+    -
+    (select coalesce(sum(amount),0) from public.commission_ledger_entries where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='reversal')
+  ) into v_released;
   select coalesce(sum(amount),0) into v_approved from public.commission_ledger_entries
   where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='approval';
   select coalesce(sum(amount),0) into v_paid from public.commission_ledger_entries
@@ -1083,8 +1094,20 @@ begin
   ) values(v_owner,p_sales_partner_lead_id,v_salesperson,p_entry_type,p_amount,
     nullif(trim(coalesce(p_reference,'')),''),trim(p_reason),auth.uid())
   returning id into v_id;
+  if p_entry_type='adjustment' then
+    if v_setup.release_preference='per_verified_instalment' then
+      insert into public.commission_ledger_entries(
+        business_owner_id,sales_partner_lead_id,salesperson_id,entry_type,amount,
+        commission_rate,reason,actor_user_id,metadata
+      ) values(v_owner,p_sales_partner_lead_id,v_salesperson,'release',p_amount,
+        coalesce(v_setup.approved_rate,12.30),'Release of Owner adjustment: '||trim(p_reason),
+        auth.uid(),jsonb_build_object('adjustment_entry_id',v_id));
+    else
+      perform public.release_commission_if_eligible(p_sales_partner_lead_id);
+    end if;
+  end if;
   return v_id;
-end $$;
+end $;
 revoke all on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) from public;
 grant execute on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) to authenticated;
 
