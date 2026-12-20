@@ -1124,7 +1124,7 @@ begin
     end if;
   end if;
   return v_id;
-end $;
+end $$;
 revoke all on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) from public;
 grant execute on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) to authenticated;
 
