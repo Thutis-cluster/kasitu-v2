@@ -140,7 +140,7 @@ begin
       add constraint commission_exclusions_within_price
       check (vat_excluded + pass_through_excluded < original_service_price - client_discount);
   end if;
-end $;
+end $$;
 
 create index if not exists sales_partner_commission_setup_owner_idx
 on public.sales_partner_commission_setup(business_owner_id);
