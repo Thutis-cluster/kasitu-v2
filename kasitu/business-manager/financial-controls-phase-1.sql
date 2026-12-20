@@ -109,7 +109,7 @@ create table if not exists public.sales_partner_commission_setup (
   vat_excluded numeric(12,2) not null default 0 check (vat_excluded >= 0),
   pass_through_excluded numeric(12,2) not null default 0 check (pass_through_excluded >= 0),
   payable_eligible_service_amount numeric(12,2) generated always as
-    (round(original_service_price - client_discount, 2)) stored,
+    (round(original_service_price - client_discount - vat_excluded - pass_through_excluded, 2)) stored,
   release_preference text not null check (release_preference in ('per_verified_instalment','after_all_invoices_paid')),
   approved_rate numeric(5,2) check (approved_rate in (12.30,13.00,14.00)),
   exceptional_rate_reason text,
@@ -117,6 +117,7 @@ create table if not exists public.sales_partner_commission_setup (
   configured_at timestamptz not null default now(),
   first_eligible_collection_at timestamptz,
   constraint commission_discount_not_over_price check (client_discount < original_service_price),
+  constraint commission_exclusions_within_price check (vat_excluded + pass_through_excluded < original_service_price - client_discount),
   constraint commission_14_reason check (approved_rate is distinct from 14.00 or nullif(trim(exceptional_rate_reason),'') is not null)
 );
 
@@ -514,7 +515,8 @@ begin
   end if;
   if p_original_service_price <= 0 or p_client_discount < 0
      or p_client_discount >= p_original_service_price
-     or p_vat_excluded < 0 or p_pass_through_excluded < 0 then
+     or p_vat_excluded < 0 or p_pass_through_excluded < 0
+     or p_vat_excluded + p_pass_through_excluded >= p_original_service_price - p_client_discount then
     raise exception 'Enter valid original price, discount, VAT and pass-through amounts.';
   end if;
   if p_release_preference not in ('per_verified_instalment','after_all_invoices_paid') then
@@ -843,7 +845,7 @@ begin
   end if;
 
   v_commission_amount := round(
-    v_setup.original_service_price * v_rate / 100
+    (v_setup.original_service_price - v_setup.vat_excluded - v_setup.pass_through_excluded) * v_rate / 100
     * (p_eligible_service_amount / v_setup.payable_eligible_service_amount), 2
   );
 
@@ -856,6 +858,9 @@ begin
     'accrual',v_commission_amount,v_rate,auth.uid(),
     jsonb_build_object('eligible_service_amount',p_eligible_service_amount,
       'original_service_price',v_setup.original_service_price,
+      'commission_basis',v_setup.original_service_price - v_setup.vat_excluded - v_setup.pass_through_excluded,
+      'vat_excluded',v_setup.vat_excluded,
+      'pass_through_excluded',v_setup.pass_through_excluded,
       'client_discount',v_setup.client_discount,
       'payable_eligible_service_amount',v_setup.payable_eligible_service_amount)
   );
