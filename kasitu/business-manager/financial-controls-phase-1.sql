@@ -129,6 +129,19 @@ alter table public.sales_partner_commission_setup
   add column if not exists payable_collection_amount numeric(12,2)
     generated always as (round(original_service_price - client_discount - vat_excluded - pass_through_excluded, 2)) stored;
 
+do $
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'commission_exclusions_within_price'
+      and conrelid = 'public.sales_partner_commission_setup'::regclass
+  ) then
+    alter table public.sales_partner_commission_setup
+      add constraint commission_exclusions_within_price
+      check (vat_excluded + pass_through_excluded < original_service_price - client_discount);
+  end if;
+end $;
+
 create index if not exists sales_partner_commission_setup_owner_idx
 on public.sales_partner_commission_setup(business_owner_id);
 
