@@ -129,7 +129,8 @@ alter table public.sales_partner_commission_setup
   add column if not exists payable_collection_amount numeric(12,2)
     generated always as (round(original_service_price - client_discount - vat_excluded - pass_through_excluded, 2)) stored;
 
-do $
+do $$
+begin
 begin
   if not exists (
     select 1 from pg_constraint
@@ -406,7 +407,7 @@ for each row execute function public.reject_financial_history_mutation();
 -- Prevent browser edits to invoice paid/balance totals. The payment verification RPC
 -- is the only path that can update these fields after cutover.
 create or replace function public.guard_invoice_paid_totals()
-returns trigger language plpgsql set search_path = public, pg_temp as $
+returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare v_financial_rpc boolean := current_setting('kasitu.financial_rpc', true) = 'on';
 begin
   if tg_op = 'INSERT' then
