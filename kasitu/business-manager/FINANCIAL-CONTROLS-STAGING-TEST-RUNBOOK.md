@@ -26,7 +26,7 @@
 | Salesperson A | Insert/update/delete ledger row | Denied |
 | Manager | Verify or reject a payment | Denied |
 | Manager | Approve commission or record payout | Denied |
-| Staff | Read or edit invoices/payments | Denied unless separately granted module permission; staff defaults remain restricted |
+| Staff | Read invoices/payments; attempt writes | Business read access follows membership; invoice/payment writes are denied to Staff by the database role rules |
 | Viewer | Read authorised business financial records | Read-only |
 | Owner A | Read Business B financial rows | No rows |
 | Owner | Configure terms, verify payments, allocate collections, approve and record payouts | Allowed with valid inputs |
