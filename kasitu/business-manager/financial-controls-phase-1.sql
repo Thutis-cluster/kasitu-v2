@@ -76,7 +76,7 @@ $$;
 
 -- Replace the self-insert policy so a user cannot create an Owner membership
 -- inside another person's business. Invitation acceptance remains the team path.
-do $
+do $$
 declare p record;
 begin
   -- RLS policies are permissive by default. Remove every direct INSERT/ALL
@@ -88,7 +88,7 @@ begin
   loop
     execute format('drop policy %I on public.business_members',p.policyname);
   end loop;
-end $;
+end $$;
 create policy "business_members_insert_own"
 on public.business_members for insert to authenticated
 with check (
@@ -214,7 +214,7 @@ for select to authenticated using (business_owner_id = public.current_business_o
 
 -- Remove older permissive policies on sensitive financial tables before adding
 -- the controlled policies. PostgreSQL permissive policies combine with OR.
-do $
+do $$
 declare p record;
 begin
   -- Only invoice/payment policies are replaced here. Keep the read policies
@@ -228,7 +228,7 @@ begin
   loop
     execute format('drop policy %I on %I.%I', p.policyname, p.schemaname, p.tablename);
   end loop;
-end $;
+end $$;
 
 create policy invoices_financial_read on public.invoices
 for select to authenticated using (owner_id = public.current_business_owner_id());
@@ -765,7 +765,7 @@ create or replace function public.set_business_module_permission(
 )
 returns void language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare v_owner uuid := public.current_business_owner_id();
 begin
   if v_owner is null or public.current_business_role() <> 'owner' then
@@ -784,7 +784,7 @@ begin
   ) values(v_owner,p_member_user_id,p_module,p_can_write,auth.uid(),now())
   on conflict (business_owner_id,member_user_id,module) do update
     set can_write=excluded.can_write,updated_by=excluded.updated_by,updated_at=now();
-end $;
+end $$;
 
 revoke all on function public.set_business_module_permission(uuid,text,boolean) from public;
 grant execute on function public.set_business_module_permission(uuid,text,boolean) to authenticated;
