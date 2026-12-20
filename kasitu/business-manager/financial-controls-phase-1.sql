@@ -1020,6 +1020,62 @@ begin
   return v_id;
 end $$;
 
+-- Commission reversal/adjustment events are separate from approval and payout.
+create or replace function public.record_sales_partner_commission_adjustment(
+  p_sales_partner_lead_id uuid,
+  p_entry_type text,
+  p_amount numeric,
+  p_reason text,
+  p_reference text default null
+)
+returns uuid language plpgsql security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_owner uuid := public.current_business_owner_id();
+  v_salesperson uuid;
+  v_accrued numeric(12,2);
+  v_released numeric(12,2);
+  v_approved numeric(12,2);
+  v_paid numeric(12,2);
+  v_id uuid;
+begin
+  if v_owner is null or public.current_business_role()<>'owner' then
+    raise exception 'Only the Owner can record commission adjustments.';
+  end if;
+  if p_entry_type not in ('reversal','adjustment') or p_amount<=0
+     or nullif(trim(coalesce(p_reason,'')),'') is null then
+    raise exception 'Choose a valid adjustment type, positive amount and written reason.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext(p_sales_partner_lead_id::text));
+  select salesperson_id into v_salesperson from public.sales_partner_leads
+  where id=p_sales_partner_lead_id and manager_id=v_owner;
+  if not found then raise exception 'Sale not found.'; end if;
+  select coalesce(sum(amount),0) into v_accrued from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='accrual';
+  select coalesce(sum(amount),0) into v_released from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release';
+  select coalesce(sum(amount),0) into v_approved from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='approval';
+  select coalesce(sum(amount),0) into v_paid from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='payout';
+  if p_amount > greatest(0,v_accrued-v_paid) then
+    raise exception 'Adjustment exceeds the commission balance not yet paid.';
+  end if;
+  if p_entry_type='reversal' and p_amount > greatest(0,v_released-v_paid) then
+    raise exception 'Reverse any affected approvals through the Owner review process before reversing released commission.';
+  end if;
+  insert into public.commission_ledger_entries(
+    business_owner_id,sales_partner_lead_id,salesperson_id,entry_type,amount,
+    reference,reason,actor_user_id
+  ) values(v_owner,p_sales_partner_lead_id,v_salesperson,p_entry_type,p_amount,
+    nullif(trim(coalesce(p_reference,'')),''),trim(p_reason),auth.uid())
+  returning id into v_id;
+  return v_id;
+end $;
+revoke all on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) from public;
+grant execute on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) to authenticated;
+
 -- Owner-controlled Manager module grants. An unconfigured module defaults to read-only.
 create or replace function public.set_business_module_permission(
   p_member_user_id uuid,
