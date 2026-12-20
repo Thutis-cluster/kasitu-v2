@@ -10,7 +10,7 @@
   const money = (n) => new Intl.NumberFormat('en-ZA',{style:'currency',currency:'ZAR'}).format(Number(n||0));
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   async function loadProfile(user) {
-    const {data,error}=await db.from('sales_partners').select('full_name,status,commission_rate').eq('user_id',user.id).maybeSingle();
+    const {data,error}=await db.from('sales_partners').select('full_name,status').eq('user_id',user.id).maybeSingle();
     if(error) throw error;
     if(!data || data.status!=='active') throw new Error('This account is not an active sales partner. Please contact KASITU management.');
     profile=data; $('partnerName').textContent=data.full_name||user.email||'Sales Partner'; $('commissionRate').textContent='12.3%';
@@ -52,7 +52,7 @@
     $('releasedTotal').textContent=money(released);
     $('approvedTotal').textContent=money(approved);
     $('paidTotal').textContent=money(paid);
-    $('outstandingTotal').textContent=money(Math.max(0,released-paid));
+    $('outstandingTotal').textContent=money(Math.max(0,accrued-paid));
     $('leadList').innerHTML=leads.length?leads.map(l=>{
       const ledger=bySale.get(l.id)||{accrued:0,released:0,approved:0,paid:0};
       const outcome=l.status==='Won'?'<div class="manager-update success"><strong>Purchase confirmed by management</strong><p>Commission figures below are taken from your financial ledger. Release and payment depend on verified collections and Owner approval.</p></div>':l.status==='Lost'?'<div class="manager-update lost"><strong>Management update: purchase did not proceed</strong><p>This enquiry is marked as not purchased. No commission is due for this lead.'+(l.manager_notes?' Management note: '+esc(l.manager_notes):'')+'</p></div>':l.manager_notes?'<div class="manager-update"><strong>Message from KASITU management</strong><p>'+esc(l.manager_notes)+'</p></div>':'';
