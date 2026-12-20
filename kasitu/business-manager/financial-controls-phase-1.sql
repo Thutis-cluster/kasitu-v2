@@ -338,6 +338,29 @@ create trigger payments_log_submission
 after insert on public.payments
 for each row execute function public.log_new_payment_submission();
 
+-- Invoice sale links may only be changed by the Owner RPC. Linked invoices
+-- cannot be deleted; cancel them with a documented reason instead.
+create or replace function public.guard_invoice_commission_link()
+returns trigger language plpgsql set search_path = public, pg_temp
+as $
+begin
+  if tg_op='DELETE' then
+    if old.sales_partner_lead_id is not null then
+      raise exception 'Invoices linked to a commission sale cannot be deleted. Cancel the invoice and retain its audit trail.';
+    end if;
+    return old;
+  end if;
+  if new.sales_partner_lead_id is distinct from old.sales_partner_lead_id
+     and current_setting('kasitu.financial_rpc',true) is distinct from 'on' then
+    raise exception 'Commission invoice links must be changed through the Owner-controlled workflow.';
+  end if;
+  return new;
+end $;
+drop trigger if exists invoices_guard_commission_link on public.invoices;
+create trigger invoices_guard_commission_link
+before update or delete on public.invoices
+for each row execute function public.guard_invoice_commission_link();
+
 -- A payment may not be edited after verification. Verification fields are RPC-only.
 create or replace function public.guard_payment_verification_fields()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
@@ -463,6 +486,7 @@ begin
             and sales_partner_lead_id <> p_sales_partner_lead_id) then
     raise exception 'Invoice is already linked to another sale. Use an audited correction workflow.';
   end if;
+  perform set_config('kasitu.financial_rpc','on',true);
   update public.invoices
   set sales_partner_lead_id = p_sales_partner_lead_id
   where id = p_invoice_id and owner_id = v_owner;
