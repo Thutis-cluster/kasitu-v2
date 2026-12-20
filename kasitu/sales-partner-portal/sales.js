@@ -13,18 +13,52 @@
     const {data,error}=await db.from('sales_partners').select('full_name,status,commission_rate').eq('user_id',user.id).maybeSingle();
     if(error) throw error;
     if(!data || data.status!=='active') throw new Error('This account is not an active sales partner. Please contact KASITU management.');
-    profile=data; $('partnerName').textContent=data.full_name||user.email||'Sales Partner'; const rate=Number(data.commission_rate||12.3); $('commissionRate').textContent=rate.toFixed(rate%1?1:0)+'%';
+    profile=data; $('partnerName').textContent=data.full_name||user.email||'Sales Partner'; $('commissionRate').textContent='12.3%';
   }
   async function loadLeads() {
     if (!currentUserId) throw new Error('Please sign in again to view your leads.');
     $('leadList').innerHTML='<p class="muted">Refreshing leads…</p>';
-    const {data,error}=await db.from('sales_partner_leads').select('id,business_name,contact_name,service_requested,status,service_price,commission_amount,commission_rate,commission_status,manager_notes,updated_at,created_at').eq('salesperson_id', currentUserId).order('created_at',{ascending:false});
-    if(error) throw error;
-    leads=data||[];
+    const [leadResult, ledgerResult] = await Promise.all([
+      db.from('sales_partner_leads')
+        .select('id,business_name,contact_name,service_requested,status,manager_notes,updated_at,created_at')
+        .eq('salesperson_id', currentUserId).order('created_at',{ascending:false}),
+      db.from('commission_ledger_entries')
+        .select('id,sales_partner_lead_id,entry_type,amount,commission_rate,reference,method,reason,created_at')
+        .eq('salesperson_id', currentUserId).order('created_at',{ascending:false})
+    ]);
+    if (leadResult.error) throw leadResult.error;
+    if (ledgerResult.error) throw ledgerResult.error;
+    leads=leadResult.data||[];
+    const entries=ledgerResult.data||[];
+    const totals={accrued:0,released:0,approved:0,paid:0};
+    const bySale=new Map();
+    const add=(target,key,value)=>{target[key]=(target[key]||0)+value;};
+    for(const entry of entries){
+      const amount=Number(entry.amount||0);
+      const sale=bySale.get(entry.sales_partner_lead_id)||{accrued:0,released:0,approved:0,paid:0};
+      if(entry.entry_type==='accrual'){add(totals,'accrued',amount);add(sale,'accrued',amount);}
+      else if(entry.entry_type==='adjustment'){add(totals,'accrued',amount);add(sale,'accrued',amount);}
+      else if(entry.entry_type==='reversal'){add(totals,'accrued',-amount);add(sale,'accrued',-amount);add(totals,'released',-amount);add(sale,'released',-amount);}
+      else if(entry.entry_type==='release'){add(totals,'released',amount);add(sale,'released',amount);}
+      else if(entry.entry_type==='approval'){add(totals,'approved',amount);add(sale,'approved',amount);}
+      else if(entry.entry_type==='payout'){add(totals,'paid',amount);add(sale,'paid',amount);}
+      bySale.set(entry.sales_partner_lead_id,sale);
+    }
+    const accrued=Math.max(0,totals.accrued), released=Math.max(0,totals.released);
+    const approved=Math.max(0,totals.approved), paid=Math.max(0,totals.paid);
     $('totalLeads').textContent=leads.length;
     $('wonLeads').textContent=leads.filter(l=>l.status==='Won').length;
-    $('commissionTotal').textContent=money(leads.filter(l=>l.status==='Won').reduce((s,l)=>s+Number(l.commission_amount||0),0));
-    $('leadList').innerHTML=leads.length?leads.map(l=>{const outcome=l.status==='Won'?'<div class="manager-update success"><strong>Purchase confirmed by management</strong><p>'+(l.commission_amount==null?'Your commission will appear after management records the purchased service price.':money(l.commission_amount)+' estimated commission at '+Number(l.commission_rate||12.3).toFixed(1)+'%. Payment status: '+esc(l.commission_status)+'.')+'</p></div>':l.status==='Lost'?'<div class="manager-update lost"><strong>Management update: purchase did not proceed</strong><p>This enquiry is marked as not purchased. No commission is due for this lead.'+(l.manager_notes?' Management note: '+esc(l.manager_notes):'')+'</p></div>':l.manager_notes?'<div class="manager-update"><strong>Message from KASITU management</strong><p>'+esc(l.manager_notes)+'</p></div>':'';const priceLine=l.service_price==null?'Commission pending service price':money(l.commission_amount)+' estimated commission';return '<article class="lead-card"><div class="lead-card-head"><strong>'+esc(l.business_name)+'</strong><span class="badge '+(l.status==='Won'?'won':'')+'">'+esc(l.status)+'</span></div><p>'+esc(l.contact_name)+' · '+esc(l.service_requested)+'<br>Submitted '+esc(new Date(l.created_at).toLocaleDateString('en-ZA'))+'</p>'+outcome+'<div class="lead-card-head"><span class="commission">'+priceLine+'</span><span class="badge '+(l.commission_status==='Paid'?'paid':'')+'">'+esc(l.commission_status)+'</span></div></article>'}).join(''):'<div class="empty">No leads submitted yet. Use the form to send your first client enquiry.</div>';
+    $('commissionTotal').textContent=money(accrued);
+    $('releasedTotal').textContent=money(released);
+    $('approvedTotal').textContent=money(approved);
+    $('paidTotal').textContent=money(paid);
+    $('outstandingTotal').textContent=money(Math.max(0,released-paid));
+    $('leadList').innerHTML=leads.length?leads.map(l=>{
+      const ledger=bySale.get(l.id)||{accrued:0,released:0,approved:0,paid:0};
+      const outcome=l.status==='Won'?'<div class="manager-update success"><strong>Purchase confirmed by management</strong><p>Commission figures below are taken from your financial ledger. Release and payment depend on verified collections and Owner approval.</p></div>':l.status==='Lost'?'<div class="manager-update lost"><strong>Management update: purchase did not proceed</strong><p>This enquiry is marked as not purchased. No commission is due for this lead.'+(l.manager_notes?' Management note: '+esc(l.manager_notes):'')+'</p></div>':l.manager_notes?'<div class="manager-update"><strong>Message from KASITU management</strong><p>'+esc(l.manager_notes)+'</p></div>':'';
+      const financial=l.status==='Won'?'<div class="sale-ledger"><span>Accrued <b>'+money(Math.max(0,ledger.accrued))+'</b></span><span>Released <b>'+money(Math.max(0,ledger.released))+'</b></span><span>Approved <b>'+money(Math.max(0,ledger.approved))+'</b></span><span>Paid <b>'+money(Math.max(0,ledger.paid))+'</b></span></div>':'';
+      return '<article class="lead-card"><div class="lead-card-head"><strong>'+esc(l.business_name)+'</strong><span class="badge '+(l.status==='Won'?'won':'')+'">'+esc(l.status)+'</span></div><p>'+esc(l.contact_name)+' · '+esc(l.service_requested)+'<br>Submitted '+esc(new Date(l.created_at).toLocaleDateString('en-ZA'))+'</p>'+outcome+financial+'</article>';
+    }).join(''):'<div class="empty">No leads submitted yet. Use the form to send your first client enquiry.</div>';
   }
   async function showPortal(user) {
     currentUserId = user.id;
