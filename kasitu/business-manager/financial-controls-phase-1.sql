@@ -212,6 +212,41 @@ drop policy if exists commission_ledger_read on public.commission_ledger_entries
 create policy commission_ledger_read on public.commission_ledger_entries
 for select to authenticated using (business_owner_id = public.current_business_owner_id());
 
+-- Apply per-module write grants at the database layer. Replacing every
+-- existing policy is necessary because permissive policies combine with OR.
+do $
+declare
+  v_table text;
+  v_module text;
+  v_policy record;
+begin
+  foreach v_table in array array['clients','leads','quotations','projects','maintenance','expenses','documents']
+  loop
+    if to_regclass('public.'||v_table) is null then
+      continue;
+    end if;
+    v_module := v_table;
+    for v_policy in
+      select policyname from pg_policies
+      where schemaname='public' and tablename=v_table
+    loop
+      execute format('drop policy %I on public.%I',v_policy.policyname,v_table);
+    end loop;
+    execute format(
+      'create policy %I on public.%I for select to authenticated using (owner_id = public.current_business_owner_id())',
+      v_table||'_financial_read',v_table);
+    execute format(
+      'create policy %I on public.%I for insert to authenticated with check (owner_id = public.current_business_owner_id() and public.current_business_can_write(%L))',
+      v_table||'_financial_insert',v_table,v_module);
+    execute format(
+      'create policy %I on public.%I for update to authenticated using (owner_id = public.current_business_owner_id() and public.current_business_can_write(%L)) with check (owner_id = public.current_business_owner_id() and public.current_business_can_write(%L))',
+      v_table||'_financial_update',v_table,v_module,v_module);
+    execute format(
+      'create policy %I on public.%I for delete to authenticated using (owner_id = public.current_business_owner_id() and public.current_business_role() = %L)',
+      v_table||'_financial_delete',v_table,'owner');
+  end loop;
+end $;
+
 -- Remove older permissive policies on sensitive financial tables before adding
 -- the controlled policies. PostgreSQL permissive policies combine with OR.
 do $$
@@ -276,6 +311,38 @@ for update to authenticated using (
 -- Only owners may create/update a sale's commission configuration.
 -- No direct INSERT/UPDATE/DELETE policy is granted on commission setup.
 -- The Owner-only SECURITY DEFINER configuration RPC is the sole write path.
+
+-- Document storage reads remain available to authorised business members.
+-- Upload, replace and delete require the Owner or an explicitly granted Manager.
+drop policy if exists "business_documents_insert_own" on storage.objects;
+create policy "business_documents_insert_own" on storage.objects
+for insert to authenticated
+with check (
+  bucket_id='business-documents'
+  and (storage.foldername(name))[1]=public.current_business_owner_id()::text
+  and public.current_business_can_write('documents')
+);
+drop policy if exists "business_documents_update_own" on storage.objects;
+create policy "business_documents_update_own" on storage.objects
+for update to authenticated
+using (
+  bucket_id='business-documents'
+  and (storage.foldername(name))[1]=public.current_business_owner_id()::text
+  and public.current_business_can_write('documents')
+)
+with check (
+  bucket_id='business-documents'
+  and (storage.foldername(name))[1]=public.current_business_owner_id()::text
+  and public.current_business_can_write('documents')
+);
+drop policy if exists "business_documents_delete_own" on storage.objects;
+create policy "business_documents_delete_own" on storage.objects
+for delete to authenticated
+using (
+  bucket_id='business-documents'
+  and (storage.foldername(name))[1]=public.current_business_owner_id()::text
+  and public.current_business_role()='owner'
+);
 
 -- Append-only financial history.
 create or replace function public.reject_financial_history_mutation()
