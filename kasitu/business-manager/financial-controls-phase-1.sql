@@ -121,6 +121,14 @@ create table if not exists public.sales_partner_commission_setup (
   constraint commission_14_reason check (approved_rate is distinct from 14.00 or nullif(trim(exceptional_rate_reason),'') is not null)
 );
 
+-- Stable derived values are added separately so an already-created staging
+-- table can be upgraded without dropping or rewriting its existing records.
+alter table public.sales_partner_commission_setup
+  add column if not exists commission_basis_amount numeric(12,2)
+    generated always as (round(original_service_price - vat_excluded - pass_through_excluded, 2)) stored,
+  add column if not exists payable_collection_amount numeric(12,2)
+    generated always as (round(original_service_price - client_discount - vat_excluded - pass_through_excluded, 2)) stored;
+
 create index if not exists sales_partner_commission_setup_owner_idx
 on public.sales_partner_commission_setup(business_owner_id);
 
@@ -794,7 +802,7 @@ begin
   select coalesce(sum(eligible_service_amount),0) into v_sale_allocated
   from public.commission_collection_allocations
   where sales_partner_lead_id = p_sales_partner_lead_id;
-  if v_sale_allocated + p_eligible_service_amount > v_setup.payable_eligible_service_amount then
+  if v_sale_allocated + p_eligible_service_amount > v_setup.payable_collection_amount then
     raise exception 'Allocation exceeds the discounted eligible service amount remaining.';
   end if;
 
@@ -845,7 +853,7 @@ begin
   end if;
 
   v_commission_amount := round(
-    (v_setup.original_service_price - v_setup.vat_excluded - v_setup.pass_through_excluded) * v_rate / 100
+    v_setup.commission_basis_amount * v_rate / 100
     * (p_eligible_service_amount / v_setup.payable_eligible_service_amount), 2
   );
 
@@ -858,7 +866,7 @@ begin
     'accrual',v_commission_amount,v_rate,auth.uid(),
     jsonb_build_object('eligible_service_amount',p_eligible_service_amount,
       'original_service_price',v_setup.original_service_price,
-      'commission_basis',v_setup.original_service_price - v_setup.vat_excluded - v_setup.pass_through_excluded,
+      'commission_basis',v_setup.commission_basis_amount,
       'vat_excluded',v_setup.vat_excluded,
       'pass_through_excluded',v_setup.pass_through_excluded,
       'client_discount',v_setup.client_discount,
