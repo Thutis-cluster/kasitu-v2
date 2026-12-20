@@ -300,18 +300,37 @@ for each row execute function public.reject_financial_history_mutation();
 -- Prevent browser edits to invoice paid/balance totals. The payment verification RPC
 -- is the only path that can update these fields after cutover.
 create or replace function public.guard_invoice_paid_totals()
-returns trigger language plpgsql set search_path = public, pg_temp as $$
+returns trigger language plpgsql set search_path = public, pg_temp as $
+declare v_financial_rpc boolean := current_setting('kasitu.financial_rpc', true) = 'on';
 begin
-  if tg_op = 'INSERT' and coalesce(new.amount_paid,0) <> 0
-     and current_setting('kasitu.financial_rpc', true) is distinct from 'on' then
-    raise exception 'New invoices start with zero paid. Record and verify a payment instead.';
+  if tg_op = 'INSERT' then
+    if coalesce(new.amount_paid,0) <> 0 and not v_financial_rpc then
+      raise exception 'New invoices start with zero paid. Record and verify a payment instead.';
+    end if;
+    if coalesce(new.amount_paid,0) > coalesce(new.total,0) then
+      raise exception 'Invoice total cannot be less than its opening paid amount.';
+    end if;
+  else
+    if new.amount_paid is distinct from old.amount_paid and not v_financial_rpc then
+      raise exception 'Invoice amount paid is system controlled. Verify a payment instead.';
+    end if;
+    if new.balance_due is distinct from old.balance_due and not v_financial_rpc then
+      raise exception 'Invoice balance due is system controlled.';
+    end if;
+    if new.total is distinct from old.total and new.total < coalesce(old.amount_paid,0) then
+      raise exception 'Invoice total cannot be reduced below its paid amount.';
+    end if;
   end if;
-  if tg_op = 'UPDATE' and new.amount_paid is distinct from old.amount_paid
-     and current_setting('kasitu.financial_rpc', true) is distinct from 'on' then
-    raise exception 'Invoice amount paid is system controlled. Verify a payment instead.';
+  new.balance_due := greatest(0,coalesce(new.total,0)-coalesce(new.amount_paid,0));
+  if coalesce(new.total,0)>0 and coalesce(new.amount_paid,0)>=new.total then
+    new.status := 'Paid';
+  elsif coalesce(new.amount_paid,0)>0 and new.status not in ('Cancelled') then
+    new.status := 'Partially Paid';
+  elsif new.status in ('Paid','Partially Paid') then
+    new.status := 'Draft';
   end if;
   return new;
-end $$;
+end $;
 drop trigger if exists invoices_guard_paid_totals on public.invoices;
 create trigger invoices_guard_paid_totals
 before insert or update on public.invoices
