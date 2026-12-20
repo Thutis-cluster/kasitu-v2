@@ -28,6 +28,7 @@ async function renderSalesCommissions(){
   ledger.forEach(e=>{if(Object.hasOwn(totals,e.entry_type))totals[e.entry_type]+=Number(e.amount||0)});
   const cutover=cutoverR.data?.cutover_at;
   const pending=payments.filter(p=>p.verification_status==='pending_verification'&&cutover&&p.created_at>=cutover);
+  const verifiedUnallocated=payments.filter(p=>p.verification_status==='verified'&&cutover&&p.created_at>=cutover);
   const fmt=(n)=>money(Number(n||0));
   const ledgerFor=id=>ledger.filter(e=>e.sales_partner_lead_id===id);
   const balance=(id,type)=>ledgerFor(id).filter(e=>e.entry_type===type).reduce((s,e)=>s+Number(e.amount||0),0);
@@ -39,8 +40,9 @@ async function renderSalesCommissions(){
     '<div class="stat"><div class="stat-label">Released</div><div class="stat-value">'+fmt(totals.release)+'</div><div class="stat-note">Available for Owner approval</div></div>'+
     '<div class="stat"><div class="stat-label">Approved</div><div class="stat-value">'+fmt(totals.approval)+'</div><div class="stat-note">Separate from payout</div></div>'+
     '<div class="stat"><div class="stat-label">Paid out</div><div class="stat-value">'+fmt(totals.payout)+'</div><div class="stat-note">Recorded outgoing payments</div></div></div>'+
-    '<div class="panel"><div class="panel-head"><div><h3>Payment verification queue</h3><p class="panel-subtitle">Only the Owner can verify a payment. Rejected or legacy payments cannot be allocated.</p></div></div>'+
-    (pending.length?'<div class="table-wrap"><table class="table"><thead><tr><th>Payment</th><th>Client</th><th>Date</th><th>Amount</th><th>Action</th></tr></thead><tbody>'+pending.map(p=>'<tr><td>'+esc(p.payment_number)+'</td><td>'+esc(p.client_name||'—')+'</td><td>'+esc(p.payment_date||'—')+'</td><td>'+fmt(p.amount)+'</td><td><button class="btn primary" data-verify-payment="'+esc(p.id)+'">Verify</button> <button class="btn" data-reject-payment="'+esc(p.id)+'">Reject</button></td></tr>').join('')+'</tbody></table></div>':'<div class="empty">No new payments are waiting for verification.</div>')+'</div>'+
+    '<div class="panel"><div class="panel-head"><div><h3>Payment verification queue</h3><p class="panel-subtitle">Only the Owner can verify or reverse a payment. Rejected or legacy payments cannot be allocated.</p></div></div>'+
+    (pending.length?'<div class="table-wrap"><table class="table"><thead><tr><th>Payment</th><th>Client</th><th>Date</th><th>Amount</th><th>Action</th></tr></thead><tbody>'+pending.map(p=>'<tr><td>'+esc(p.payment_number)+'</td><td>'+esc(p.client_name||'—')+'</td><td>'+esc(p.payment_date||'—')+'</td><td>'+fmt(p.amount)+'</td><td><button class="btn primary" data-verify-payment="'+esc(p.id)+'">Verify</button> <button class="btn" data-reject-payment="'+esc(p.id)+'">Reject</button></td></tr>').join('')+'</tbody></table></div>':'<div class="empty">No new payments are waiting for verification.</div>')+
+    '<details style="margin-top:12px"><summary>Verified payments ('+verifiedUnallocated.length+')</summary><div class="table-wrap"><table class="table"><thead><tr><th>Payment</th><th>Client</th><th>Date</th><th>Amount</th><th>Action</th></tr></thead><tbody>'+verifiedUnallocated.map(p=>'<tr><td>'+esc(p.payment_number)+'</td><td>'+esc(p.client_name||'—')+'</td><td>'+esc(p.payment_date||'—')+'</td><td>'+fmt(p.amount)+'</td><td><button class="btn danger-btn" data-reverse-payment="'+esc(p.id)+'">Reverse</button></td></tr>').join('')+'</tbody></table></div></details></div>'+
     '<div class="panel"><div class="panel-head"><div><h3>Sales and commission setup</h3><p class="panel-subtitle">Original eligible service price is before client discount and excludes VAT and separately itemised pass-through costs. The discount reduces the collection target, not the commission base.</p></div></div>'+
     (leads.length?leads.map(l=>{
       const s=setups.get(l.id),p=partners.get(l.salesperson_id)||{},es=ledgerFor(l.id);
@@ -72,6 +74,17 @@ document.addEventListener('submit',async e=>{
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;
   if(currentRole!=='owner')return;
+  const reverse=b.dataset.reversePayment;
+  if(reverse){
+    const reason=prompt('Reason for reversing this verified payment:');
+    if(reason===null)return;
+    if(!reason.trim()){alert('A reversal reason is required.');return}
+    if(!confirm('Reverse this payment? Its invoice balance will be recalculated. Payments already allocated to commission must be corrected first.'))return;
+    const {error}=await window.kasituSupabase.rpc('reverse_verified_business_payment',{p_payment_id:reverse,p_reason:reason.trim()});
+    if(error){alert(error.message);return}
+    alert('Payment reversed and retained in the audit history.');
+    await renderSalesCommissions();return;
+  }
   const id=b.dataset.verifyPayment||b.dataset.rejectPayment;
   if(id){
     const approved=!!b.dataset.verifyPayment;
