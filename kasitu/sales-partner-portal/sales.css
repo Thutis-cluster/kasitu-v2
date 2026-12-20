@@ -2,3 +2,5 @@
 
 /* Management outcome updates shown to the salesperson */
 .manager-update{margin:12px 0;padding:12px 14px;border:1px solid rgba(212,175,55,.28);border-radius:12px;background:rgba(212,175,55,.07)}.manager-update strong{display:block;font-size:13px}.manager-update p{margin:5px 0 0;font-size:12px;line-height:1.55;color:var(--muted,#aab4c8)}.manager-update.success{border-color:rgba(61,190,129,.35);background:rgba(61,190,129,.08)}.manager-update.lost{border-color:rgba(235,100,100,.35);background:rgba(235,100,100,.08)}
+/* Commission statement details */
+.sale-ledger{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}.sale-ledger span{display:flex;justify-content:space-between;gap:8px;color:var(--muted);font-size:11px}.sale-ledger b{color:var(--text);font-size:11px;font-weight:750}
