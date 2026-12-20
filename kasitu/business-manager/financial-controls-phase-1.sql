@@ -457,11 +457,12 @@ begin
      and current_setting('kasitu.financial_rpc', true) is distinct from 'on' then
     raise exception 'Payment verification is Owner-controlled.';
   end if;
-  if old.verification_status in ('verified','reversed')
-     and (new.amount is distinct from old.amount
-       or new.invoice_id is distinct from old.invoice_id
-       or new.owner_id is distinct from old.owner_id) then
-    raise exception 'Verified payment details cannot be edited. Use a reversal and replacement payment.';
+  if new.amount is distinct from old.amount
+     or new.invoice_id is distinct from old.invoice_id
+     or new.owner_id is distinct from old.owner_id
+     or new.payment_number is distinct from old.payment_number
+     or new.payment_date is distinct from old.payment_date then
+    raise exception 'Recorded payment details are immutable. Reject and record a corrected payment, or reverse a verified payment.';
   end if;
   return new;
 end $$;
@@ -695,6 +696,7 @@ begin
         end
     where id=v_payment.invoice_id and owner_id=v_owner;
   end if;
+  perform set_config('kasitu.financial_rpc','on',true);
   update public.payments
   set verification_status='reversed',
       verification_note=concat_ws(E'\n',nullif(verification_note,''),'Reversal: '||trim(p_reason))
