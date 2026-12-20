@@ -245,7 +245,7 @@ begin
       'create policy %I on public.%I for delete to authenticated using (owner_id = public.current_business_owner_id() and public.current_business_role() = %L)',
       v_table||'_financial_delete',v_table,'owner');
   end loop;
-end $;
+end $$;
 
 -- Remove older permissive policies on sensitive financial tables before adding
 -- the controlled policies. PostgreSQL permissive policies combine with OR.
@@ -397,7 +397,7 @@ begin
     new.status := 'Draft';
   end if;
   return new;
-end $;
+end $$;
 drop trigger if exists invoices_guard_paid_totals on public.invoices;
 create trigger invoices_guard_paid_totals
 before insert or update on public.invoices
@@ -418,7 +418,7 @@ begin
     );
   end if;
   return new;
-end $;
+end $$;
 drop trigger if exists payments_log_submission on public.payments;
 create trigger payments_log_submission
 after insert on public.payments
@@ -441,7 +441,7 @@ begin
     raise exception 'Commission invoice links must be changed through the Owner-controlled workflow.';
   end if;
   return new;
-end $;
+end $$;
 drop trigger if exists invoices_guard_commission_link on public.invoices;
 create trigger invoices_guard_commission_link
 before update or delete on public.invoices
@@ -656,7 +656,7 @@ create or replace function public.reverse_verified_business_payment(
 )
 returns void language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_owner uuid := public.current_business_owner_id();
   v_payment public.payments%rowtype;
@@ -702,7 +702,7 @@ begin
   insert into public.payment_verification_events(
     business_owner_id,payment_id,event_type,previous_status,new_status,reason,actor_user_id
   ) values(v_owner,p_payment_id,'reversed','verified','reversed',trim(p_reason),auth.uid());
-end $;
+end $$;
 
 -- Allocate verified payment value to the eligible service portion only.
 -- Advisory locks serialize both per-sale and per-payment caps.
@@ -914,7 +914,7 @@ begin
     );
   end if;
   return v_to_release;
-end $;
+end $$;
 
 create or replace function public.finalize_sales_partner_invoice_set(
   p_sales_partner_lead_id uuid
@@ -943,7 +943,7 @@ begin
   set invoice_set_finalized_at=coalesce(invoice_set_finalized_at,now())
   where sales_partner_lead_id=p_sales_partner_lead_id and business_owner_id=v_owner;
   return public.release_commission_if_eligible(p_sales_partner_lead_id);
-end $;
+end $$;
 
 -- Approval and payout are distinct Owner-only ledger events.
 create or replace function public.approve_sales_partner_commission(
@@ -1030,7 +1030,7 @@ create or replace function public.record_sales_partner_commission_adjustment(
 )
 returns uuid language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_owner uuid := public.current_business_owner_id();
   v_salesperson uuid;
@@ -1072,7 +1072,7 @@ begin
     nullif(trim(coalesce(p_reference,'')),''),trim(p_reason),auth.uid())
   returning id into v_id;
   return v_id;
-end $;
+end $$;
 revoke all on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) from public;
 grant execute on function public.record_sales_partner_commission_adjustment(uuid,text,numeric,text,text) to authenticated;
 
