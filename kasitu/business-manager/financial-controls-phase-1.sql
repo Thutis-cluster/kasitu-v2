@@ -647,6 +647,63 @@ begin
   end if;
 end $$;
 
+-- Reverse a verified payment without deleting its record. If it has already
+-- been allocated to commission, block the payment reversal until the Owner
+-- performs a linked commission correction; never silently leave earned value.
+create or replace function public.reverse_verified_business_payment(
+  p_payment_id uuid,
+  p_reason text
+)
+returns void language plpgsql security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_owner uuid := public.current_business_owner_id();
+  v_payment public.payments%rowtype;
+begin
+  if v_owner is null or public.current_business_role() <> 'owner' then
+    raise exception 'Only the Owner can reverse a verified payment.';
+  end if;
+  if nullif(trim(coalesce(p_reason,'')),'') is null then
+    raise exception 'A reason is required to reverse a payment.';
+  end if;
+  select * into v_payment from public.payments
+  where id=p_payment_id and owner_id=v_owner for update;
+  if not found then raise exception 'Payment not found.'; end if;
+  if v_payment.verification_status <> 'verified' then
+    raise exception 'Only verified payments can be reversed.';
+  end if;
+  if exists(select 1 from public.commission_collection_allocations
+    where payment_id=p_payment_id) then
+    raise exception 'This payment has commission allocations. Complete a linked commission reversal first; no financial entries have been changed.';
+  end if;
+  if v_payment.invoice_id is not null then
+    perform 1 from public.invoices
+    where id=v_payment.invoice_id and owner_id=v_owner for update;
+    if not found then raise exception 'Linked invoice not found.'; end if;
+    if coalesce((select amount_paid from public.invoices where id=v_payment.invoice_id),0) < v_payment.amount then
+      raise exception 'Invoice paid total is lower than this payment. Owner review is required.';
+    end if;
+    perform set_config('kasitu.financial_rpc','on',true);
+    update public.invoices
+    set amount_paid=greatest(0,coalesce(amount_paid,0)-v_payment.amount),
+        balance_due=greatest(0,coalesce(total,0)-(greatest(0,coalesce(amount_paid,0)-v_payment.amount))),
+        status=case
+          when greatest(0,coalesce(total,0)-(greatest(0,coalesce(amount_paid,0)-v_payment.amount)))=0 then 'Paid'
+          when greatest(0,coalesce(amount_paid,0)-v_payment.amount)>0 then 'Partially Paid'
+          else 'Sent'
+        end
+    where id=v_payment.invoice_id and owner_id=v_owner;
+  end if;
+  update public.payments
+  set verification_status='reversed',
+      verification_note=concat_ws(E'\n',nullif(verification_note,''),'Reversal: '||trim(p_reason))
+  where id=p_payment_id;
+  insert into public.payment_verification_events(
+    business_owner_id,payment_id,event_type,previous_status,new_status,reason,actor_user_id
+  ) values(v_owner,p_payment_id,'reversed','verified','reversed',trim(p_reason),auth.uid());
+end $;
+
 -- Allocate verified payment value to the eligible service portion only.
 -- Advisory locks serialize both per-sale and per-payment caps.
 create or replace function public.allocate_verified_commission_collection(
@@ -1023,6 +1080,7 @@ using (business_owner_id = public.current_business_owner_id());
 revoke all on function public.configure_sales_partner_commission(uuid,numeric,numeric,numeric,numeric,text,numeric,text) from public;
 revoke all on function public.link_invoice_to_sales_partner_lead(uuid,uuid) from public;
 revoke all on function public.verify_business_payment(uuid,boolean,text) from public;
+revoke all on function public.reverse_verified_business_payment(uuid,text) from public;
 revoke all on function public.allocate_verified_commission_collection(uuid,uuid,uuid,numeric) from public;
 revoke all on function public.approve_sales_partner_commission(uuid,numeric,text) from public;
 revoke all on function public.record_sales_partner_commission_payout(uuid,numeric,text,text) from public;
@@ -1035,6 +1093,7 @@ grant execute on function public.finalize_sales_partner_invoice_set(uuid) to aut
 grant execute on function public.configure_sales_partner_commission(uuid,numeric,numeric,numeric,numeric,text,numeric,text) to authenticated;
 grant execute on function public.link_invoice_to_sales_partner_lead(uuid,uuid) to authenticated;
 grant execute on function public.verify_business_payment(uuid,boolean,text) to authenticated;
+grant execute on function public.reverse_verified_business_payment(uuid,text) to authenticated;
 grant execute on function public.allocate_verified_commission_collection(uuid,uuid,uuid,numeric) to authenticated;
 grant execute on function public.approve_sales_partner_commission(uuid,numeric,text) to authenticated;
 grant execute on function public.record_sales_partner_commission_payout(uuid,numeric,text,text) to authenticated;
