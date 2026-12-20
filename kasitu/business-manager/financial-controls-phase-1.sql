@@ -36,6 +36,10 @@ create table if not exists public.business_module_permissions (
 );
 
 alter table public.business_module_permissions enable row level security;
+alter table public.financial_control_settings enable row level security;
+drop policy if exists financial_control_settings_read on public.financial_control_settings;
+create policy financial_control_settings_read on public.financial_control_settings
+for select to authenticated using (business_owner_id = public.current_business_owner_id());
 drop policy if exists financial_module_permissions_read on public.business_module_permissions;
 create policy financial_module_permissions_read on public.business_module_permissions
 for select to authenticated
@@ -72,7 +76,19 @@ $$;
 
 -- Replace the self-insert policy so a user cannot create an Owner membership
 -- inside another person's business. Invitation acceptance remains the team path.
-drop policy if exists "business_members_insert_own" on public.business_members;
+do $
+declare p record;
+begin
+  -- RLS policies are permissive by default. Remove every direct INSERT/ALL
+  -- policy so no older permissive policy can bypass this guard.
+  for p in
+    select policyname from pg_policies
+    where schemaname='public' and tablename='business_members'
+      and cmd in ('INSERT','ALL')
+  loop
+    execute format('drop policy %I on public.business_members',p.policyname);
+  end loop;
+end $;
 create policy "business_members_insert_own"
 on public.business_members for insert to authenticated
 with check (
@@ -255,19 +271,11 @@ for update to authenticated using (
   and verification_status = 'pending_verification'
   and verified_at is null and verified_by is null
 );
-create policy payments_financial_delete on public.payments
-for delete to authenticated using (
-  owner_id = public.current_business_owner_id()
-  and public.current_business_role() = 'owner'
-  and verification_status = 'pending_verification'
-);
+-- Payment rows are never deleted. Corrections must use controlled reversal events.
 
 -- Only owners may create/update a sale's commission configuration.
-drop policy if exists sales_partner_commission_setup_owner_write on public.sales_partner_commission_setup;
-create policy sales_partner_commission_setup_owner_write on public.sales_partner_commission_setup
-for all to authenticated
-using (business_owner_id = public.current_business_owner_id() and public.current_business_role() = 'owner')
-with check (business_owner_id = public.current_business_owner_id() and public.current_business_role() = 'owner');
+-- No direct INSERT/UPDATE/DELETE policy is granted on commission setup.
+-- The Owner-only SECURITY DEFINER configuration RPC is the sole write path.
 
 -- Append-only financial history.
 create or replace function public.reject_financial_history_mutation()
@@ -422,6 +430,13 @@ begin
     where s.sales_partner_lead_id = p_sales_partner_lead_id
       and s.business_owner_id = v_owner
   ) then raise exception 'Configure the sale financial terms before linking invoices.'; end if;
+  perform 1 from public.invoices where id=p_invoice_id and owner_id=v_owner for update;
+  if not found then raise exception 'Invoice not found in this business.'; end if;
+  if exists(select 1 from public.invoices where id=p_invoice_id
+            and sales_partner_lead_id is not null
+            and sales_partner_lead_id <> p_sales_partner_lead_id) then
+    raise exception 'Invoice is already linked to another sale. Use an audited correction workflow.';
+  end if;
   update public.invoices
   set sales_partner_lead_id = p_sales_partner_lead_id
   where id = p_invoice_id and owner_id = v_owner;
@@ -685,6 +700,7 @@ declare
 begin
   if v_owner is null or public.current_business_role() <> 'owner' then raise exception 'Only the Owner can approve commission.'; end if;
   if p_amount <= 0 then raise exception 'Approval amount must be greater than zero.'; end if;
+  perform pg_advisory_xact_lock(hashtext(p_sales_partner_lead_id::text));
   select salesperson_id into v_salesperson from public.sales_partner_leads
   where id=p_sales_partner_lead_id and manager_id=v_owner;
   if not found then raise exception 'Sale not found.'; end if;
@@ -723,6 +739,7 @@ begin
      or nullif(trim(coalesce(p_reference,'')),'') is null then
     raise exception 'Enter a valid payout amount, method and reference.';
   end if;
+  perform pg_advisory_xact_lock(hashtext(p_sales_partner_lead_id::text));
   select salesperson_id into v_salesperson from public.sales_partner_leads
   where id=p_sales_partner_lead_id and manager_id=v_owner;
   if not found then raise exception 'Sale not found.'; end if;
@@ -739,6 +756,38 @@ begin
   returning id into v_id;
   return v_id;
 end $$;
+
+-- Owner-controlled Manager module grants. An unconfigured module defaults to read-only.
+create or replace function public.set_business_module_permission(
+  p_member_user_id uuid,
+  p_module text,
+  p_can_write boolean
+)
+returns void language plpgsql security definer
+set search_path = public, pg_temp
+as $
+declare v_owner uuid := public.current_business_owner_id();
+begin
+  if v_owner is null or public.current_business_role() <> 'owner' then
+    raise exception 'Only the Owner can change Manager permissions.';
+  end if;
+  if p_module not in ('clients','leads','quotations','invoices','payments','projects','maintenance','expenses','documents') then
+    raise exception 'Invalid business module.';
+  end if;
+  if not exists (
+    select 1 from public.business_members
+    where user_id=p_member_user_id and business_owner_id=v_owner
+      and role='manager' and status='active'
+  ) then raise exception 'Select an active Manager in this business.'; end if;
+  insert into public.business_module_permissions(
+    business_owner_id,member_user_id,module,can_write,updated_by,updated_at
+  ) values(v_owner,p_member_user_id,p_module,p_can_write,auth.uid(),now())
+  on conflict (business_owner_id,member_user_id,module) do update
+    set can_write=excluded.can_write,updated_by=excluded.updated_by,updated_at=now();
+end $;
+
+revoke all on function public.set_business_module_permission(uuid,text,boolean) from public;
+grant execute on function public.set_business_module_permission(uuid,text,boolean) to authenticated;
 
 -- Owner activates the financial system exactly once at cutover.
 create or replace function public.activate_financial_controls()
