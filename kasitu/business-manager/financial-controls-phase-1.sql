@@ -317,6 +317,27 @@ create trigger invoices_guard_paid_totals
 before insert or update on public.invoices
 for each row execute function public.guard_invoice_paid_totals();
 
+-- Record submission of every newly created payment in the immutable event log.
+create or replace function public.log_new_payment_submission()
+returns trigger language plpgsql security definer
+set search_path = public, pg_temp
+as $
+begin
+  if new.verification_status = 'pending_verification' then
+    insert into public.payment_verification_events(
+      business_owner_id,payment_id,event_type,previous_status,new_status,reason,actor_user_id
+    ) values (
+      new.owner_id,new.id,'submitted',null,'pending_verification',
+      'Payment recorded and awaiting Owner verification.',auth.uid()
+    );
+  end if;
+  return new;
+end $;
+drop trigger if exists payments_log_submission on public.payments;
+create trigger payments_log_submission
+after insert on public.payments
+for each row execute function public.log_new_payment_submission();
+
 -- A payment may not be edited after verification. Verification fields are RPC-only.
 create or replace function public.guard_payment_verification_fields()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
@@ -430,6 +451,11 @@ begin
     where s.sales_partner_lead_id = p_sales_partner_lead_id
       and s.business_owner_id = v_owner
   ) then raise exception 'Configure the sale financial terms before linking invoices.'; end if;
+  if exists(select 1 from public.sales_partner_commission_setup s
+    where s.sales_partner_lead_id=p_sales_partner_lead_id
+      and s.business_owner_id=v_owner and s.invoice_set_finalized_at is not null) then
+    raise exception 'The invoice set is finalised. Reopen it through an audited Owner correction before adding invoices.';
+  end if;
   perform 1 from public.invoices where id=p_invoice_id and owner_id=v_owner for update;
   if not found then raise exception 'Invoice not found in this business.'; end if;
   if exists(select 1 from public.invoices where id=p_invoice_id
@@ -654,33 +680,103 @@ begin
     ) values (v_owner,p_sales_partner_lead_id,v_lead.salesperson_id,v_allocation_id,
       'release',v_commission_amount,v_rate,auth.uid());
   else
-    select not exists (
-      select 1 from public.invoices i
-      where i.owner_id=v_owner and i.sales_partner_lead_id=p_sales_partner_lead_id
-        and i.status <> 'Cancelled' and coalesce(i.balance_due,0) > 0
-    ) into v_invoices_paid;
-    if v_invoices_paid then
-      select greatest(0,
-        (select coalesce(sum(e.amount),0) from public.commission_ledger_entries e
-         where e.sales_partner_lead_id=p_sales_partner_lead_id and e.entry_type='accrual')
-        -
-        (select coalesce(sum(e.amount),0) from public.commission_ledger_entries e
-         where e.sales_partner_lead_id=p_sales_partner_lead_id and e.entry_type='release')
-      ) into v_released;
-      if v_released > 0 then
-      insert into public.commission_ledger_entries(
-        business_owner_id,sales_partner_lead_id,salesperson_id,
-        entry_type,amount,commission_rate,actor_user_id,
-        metadata
-      ) values (v_owner,p_sales_partner_lead_id,v_lead.salesperson_id,
-        'release',v_released,v_rate,auth.uid(),
-        jsonb_build_object('release_preference','after_all_invoices_paid'));
-      end if;
-    end if;
+    perform public.release_commission_if_eligible(p_sales_partner_lead_id);
   end if;
 
   return v_allocation_id;
 end $$;
+
+-- Release only after the Owner finalises the complete invoice set and every
+-- non-cancelled invoice linked to that sale has a zero balance.
+create or replace function public.release_commission_if_eligible(
+  p_sales_partner_lead_id uuid
+)
+returns numeric language plpgsql security definer
+set search_path = public, pg_temp
+as $
+declare
+  v_owner uuid := public.current_business_owner_id();
+  v_setup public.sales_partner_commission_setup%rowtype;
+  v_salesperson uuid;
+  v_accrued numeric(12,2);
+  v_released numeric(12,2);
+  v_to_release numeric(12,2);
+begin
+  if v_owner is null or public.current_business_role() <> 'owner' then
+    raise exception 'Only the Owner can release commission.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext(p_sales_partner_lead_id::text));
+  select * into v_setup from public.sales_partner_commission_setup
+  where sales_partner_lead_id=p_sales_partner_lead_id
+    and business_owner_id=v_owner for update;
+  if not found then raise exception 'Commission terms not configured.'; end if;
+  if v_setup.release_preference <> 'after_all_invoices_paid'
+     or v_setup.invoice_set_finalized_at is null then
+    return 0;
+  end if;
+  if not exists (
+    select 1 from public.invoices
+    where owner_id=v_owner and sales_partner_lead_id=p_sales_partner_lead_id
+      and status <> 'Cancelled'
+  ) then return 0; end if;
+  if exists (
+    select 1 from public.invoices
+    where owner_id=v_owner and sales_partner_lead_id=p_sales_partner_lead_id
+      and status <> 'Cancelled'
+      and coalesce(balance_due,0) > 0
+  ) then return 0; end if;
+  select salesperson_id into v_salesperson from public.sales_partner_leads
+  where id=p_sales_partner_lead_id and manager_id=v_owner;
+  if not found then raise exception 'Sale not found.'; end if;
+  select coalesce(sum(amount),0) into v_accrued from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='accrual';
+  select coalesce(sum(amount),0) into v_released from public.commission_ledger_entries
+  where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='release';
+  v_to_release := greatest(0,v_accrued-v_released);
+  if v_to_release > 0 then
+    insert into public.commission_ledger_entries(
+      business_owner_id,sales_partner_lead_id,salesperson_id,entry_type,amount,
+      commission_rate,actor_user_id,metadata
+    ) values(
+      v_owner,p_sales_partner_lead_id,v_salesperson,'release',v_to_release,
+      (select commission_rate from public.commission_ledger_entries
+       where sales_partner_lead_id=p_sales_partner_lead_id and entry_type='accrual'
+       order by created_at limit 1),
+      auth.uid(),jsonb_build_object('release_preference','after_all_invoices_paid',
+        'invoice_set_finalized_at',v_setup.invoice_set_finalized_at)
+    );
+  end if;
+  return v_to_release;
+end $;
+
+create or replace function public.finalize_sales_partner_invoice_set(
+  p_sales_partner_lead_id uuid
+)
+returns numeric language plpgsql security definer
+set search_path = public, pg_temp
+as $
+declare v_owner uuid := public.current_business_owner_id();
+begin
+  if v_owner is null or public.current_business_role() <> 'owner' then
+    raise exception 'Only the Owner can finalise a sale invoice set.';
+  end if;
+  perform pg_advisory_xact_lock(hashtext(p_sales_partner_lead_id::text));
+  if not exists(select 1 from public.sales_partner_commission_setup
+    where sales_partner_lead_id=p_sales_partner_lead_id
+      and business_owner_id=v_owner
+      and release_preference='after_all_invoices_paid') then
+    raise exception 'Sale is not configured for release after all invoices are paid.';
+  end if;
+  if not exists(select 1 from public.invoices
+    where owner_id=v_owner and sales_partner_lead_id=p_sales_partner_lead_id
+      and status <> 'Cancelled') then
+    raise exception 'Link at least one invoice before finalising the invoice set.';
+  end if;
+  update public.sales_partner_commission_setup
+  set invoice_set_finalized_at=coalesce(invoice_set_finalized_at,now())
+  where sales_partner_lead_id=p_sales_partner_lead_id and business_owner_id=v_owner;
+  return public.release_commission_if_eligible(p_sales_partner_lead_id);
+end $;
 
 -- Approval and payout are distinct Owner-only ledger events.
 create or replace function public.approve_sales_partner_commission(
@@ -821,6 +917,10 @@ revoke all on function public.allocate_verified_commission_collection(uuid,uuid,
 revoke all on function public.approve_sales_partner_commission(uuid,numeric,text) from public;
 revoke all on function public.record_sales_partner_commission_payout(uuid,numeric,text,text) from public;
 revoke all on function public.activate_financial_controls() from public;
+revoke all on function public.release_commission_if_eligible(uuid) from public;
+revoke all on function public.finalize_sales_partner_invoice_set(uuid) from public;
+grant execute on function public.finalize_sales_partner_invoice_set(uuid) to authenticated;
+
 
 grant execute on function public.configure_sales_partner_commission(uuid,numeric,numeric,numeric,numeric,text,numeric,text) to authenticated;
 grant execute on function public.link_invoice_to_sales_partner_lead(uuid,uuid) to authenticated;
@@ -829,6 +929,7 @@ grant execute on function public.allocate_verified_commission_collection(uuid,uu
 grant execute on function public.approve_sales_partner_commission(uuid,numeric,text) to authenticated;
 grant execute on function public.record_sales_partner_commission_payout(uuid,numeric,text,text) to authenticated;
 grant execute on function public.activate_financial_controls() to authenticated;
+-- release_commission_if_eligible is an internal helper called only by Owner RPCs.
 
 commit;
 
