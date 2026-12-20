@@ -214,7 +214,7 @@ for select to authenticated using (business_owner_id = public.current_business_o
 
 -- Apply per-module write grants at the database layer. Replacing every
 -- existing policy is necessary because permissive policies combine with OR.
-do $
+do $$
 declare
   v_table text;
   v_module text;
@@ -407,7 +407,7 @@ for each row execute function public.guard_invoice_paid_totals();
 create or replace function public.log_new_payment_submission()
 returns trigger language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 begin
   if new.verification_status = 'pending_verification' then
     insert into public.payment_verification_events(
@@ -428,7 +428,7 @@ for each row execute function public.log_new_payment_submission();
 -- cannot be deleted; cancel them with a documented reason instead.
 create or replace function public.guard_invoice_commission_link()
 returns trigger language plpgsql set search_path = public, pg_temp
-as $
+as $$
 begin
   if tg_op='DELETE' then
     if old.sales_partner_lead_id is not null then
@@ -803,7 +803,7 @@ create or replace function public.release_commission_if_eligible(
 )
 returns numeric language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare
   v_owner uuid := public.current_business_owner_id();
   v_setup public.sales_partner_commission_setup%rowtype;
@@ -864,7 +864,7 @@ create or replace function public.finalize_sales_partner_invoice_set(
 )
 returns numeric language plpgsql security definer
 set search_path = public, pg_temp
-as $
+as $$
 declare v_owner uuid := public.current_business_owner_id();
 begin
   if v_owner is null or public.current_business_role() <> 'owner' then
