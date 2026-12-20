@@ -294,16 +294,19 @@ for each row execute function public.reject_financial_history_mutation();
 create or replace function public.guard_invoice_paid_totals()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-  if (new.amount_paid is distinct from old.amount_paid
-      or new.balance_due is distinct from old.balance_due)
+  if tg_op = 'INSERT' and coalesce(new.amount_paid,0) <> 0
      and current_setting('kasitu.financial_rpc', true) is distinct from 'on' then
-    raise exception 'Invoice paid totals are system controlled. Verify a payment instead.';
+    raise exception 'New invoices start with zero paid. Record and verify a payment instead.';
+  end if;
+  if tg_op = 'UPDATE' and new.amount_paid is distinct from old.amount_paid
+     and current_setting('kasitu.financial_rpc', true) is distinct from 'on' then
+    raise exception 'Invoice amount paid is system controlled. Verify a payment instead.';
   end if;
   return new;
 end $$;
 drop trigger if exists invoices_guard_paid_totals on public.invoices;
 create trigger invoices_guard_paid_totals
-before update on public.invoices
+before insert or update on public.invoices
 for each row execute function public.guard_invoice_paid_totals();
 
 -- A payment may not be edited after verification. Verification fields are RPC-only.
@@ -474,6 +477,14 @@ begin
   );
 
   if p_approved and v_payment.invoice_id is not null then
+    if not exists (
+      select 1 from public.invoices i
+      where i.id = v_payment.invoice_id and i.owner_id = v_owner
+        and coalesce(i.status,'') <> 'Cancelled'
+        and coalesce(i.amount_paid,0) + v_payment.amount <= coalesce(i.total,0)
+    ) then
+      raise exception 'Verified payment would exceed the remaining invoice balance or invoice is cancelled.';
+    end if;
     update public.invoices
     set amount_paid = coalesce(amount_paid,0) + v_payment.amount,
         balance_due = greatest(0,coalesce(total,0) - (coalesce(amount_paid,0) + v_payment.amount)),
