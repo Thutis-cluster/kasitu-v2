@@ -225,7 +225,6 @@ using (
     where spl.id = commission_ledger_entries.sales_partner_lead_id
       and spl.salesperson_id = auth.uid()
       and spl.manager_id = commission_ledger_entries.business_owner_id
-      and spl.manager_id = commission_ledger_entries.business_owner_id
   )
 );
 grant select on public.commission_ledger_entries to authenticated;
