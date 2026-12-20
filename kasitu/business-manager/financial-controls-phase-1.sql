@@ -198,20 +198,21 @@ for select to authenticated using (business_owner_id = public.current_business_o
 
 -- Remove older permissive policies on sensitive financial tables before adding
 -- the controlled policies. PostgreSQL permissive policies combine with OR.
-do $$
+do $
 declare p record;
 begin
+  -- Only invoice/payment policies are replaced here. Keep the read policies
+  -- already created above for the setup, verification, allocation and ledger
+  -- tables; dropping them would accidentally hide financial history.
   for p in
     select schemaname, tablename, policyname
     from pg_policies
     where schemaname = 'public'
-      and tablename in ('invoices','payments','sales_partner_commission_setup',
-                        'payment_verification_events','commission_collection_allocations',
-                        'commission_ledger_entries')
+      and tablename in ('invoices','payments')
   loop
     execute format('drop policy %I on %I.%I', p.policyname, p.schemaname, p.tablename);
   end loop;
-end $$;
+end $;
 
 create policy invoices_financial_read on public.invoices
 for select to authenticated using (owner_id = public.current_business_owner_id());
@@ -535,6 +536,7 @@ begin
   where id = p_sales_partner_lead_id and manager_id = v_owner
   for update;
   if not found then raise exception 'Sales-partner lead not found.'; end if;
+  if v_lead.status <> 'Won' then raise exception 'Only Won sales can earn commission.'; end if;
   select * into v_setup from public.sales_partner_commission_setup
   where sales_partner_lead_id = p_sales_partner_lead_id and business_owner_id = v_owner
   for update;
@@ -632,9 +634,14 @@ begin
         and i.status <> 'Cancelled' and coalesce(i.balance_due,0) > 0
     ) into v_invoices_paid;
     if v_invoices_paid then
-      select coalesce(sum(e.amount),0) into v_released
-      from public.commission_ledger_entries e
-      where e.sales_partner_lead_id=p_sales_partner_lead_id and e.entry_type='accrual';
+      select greatest(0,
+        (select coalesce(sum(e.amount),0) from public.commission_ledger_entries e
+         where e.sales_partner_lead_id=p_sales_partner_lead_id and e.entry_type='accrual')
+        -
+        (select coalesce(sum(e.amount),0) from public.commission_ledger_entries e
+         where e.sales_partner_lead_id=p_sales_partner_lead_id and e.entry_type='release')
+      ) into v_released;
+      if v_released > 0 then
       insert into public.commission_ledger_entries(
         business_owner_id,sales_partner_lead_id,salesperson_id,
         entry_type,amount,commission_rate,actor_user_id,
@@ -642,6 +649,7 @@ begin
       ) values (v_owner,p_sales_partner_lead_id,v_lead.salesperson_id,
         'release',v_released,v_rate,auth.uid(),
         jsonb_build_object('release_preference','after_all_invoices_paid'));
+      end if;
     end if;
   end if;
 
