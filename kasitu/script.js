@@ -2674,7 +2674,7 @@ function sendToWhatsApp(customer) {
         buildWhatsAppMessage(customer);
 
     const whatsappPhone =
-        "27794380103";
+        "27793480103";
 
     const encodedMessage =
         encodeURIComponent(
@@ -4518,7 +4518,7 @@ console.log(
        ========================================== */
 
     const WHATSAPP_NUMBER =
-        "27794380103";
+        "27793480103";
 
 
     /* ==========================================
