@@ -104,11 +104,11 @@
 
         footer.querySelectorAll("*").forEach(function (element) {
             if (element.children.length > 0) return;
-            if (!element.textContent.includes("079 438 0103")) return;
+            if (!element.textContent.includes("079 348 0103")) return;
 
             element.textContent = element.textContent.replace(
-                /079 438 0103/g,
-                "079 438 0103"
+                /079 348 0103/g,
+                "079 348 0103"
             );
         });
     }
